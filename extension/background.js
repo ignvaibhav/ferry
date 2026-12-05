@@ -6,7 +6,7 @@
  */
 
 import { API_BASE, WS_URL, ACTIVITY_KEY, MAX_ACTIVITY_ITEMS } from "./constants.js";
-import { loadFormats } from "./api.js";
+import { loadFormats, queueDownload } from "./api.js";
 import { runtimeAvailable } from "./runtime.js";
 
 // ---------------------------------------------------------------------------
@@ -21,6 +21,8 @@ var shouldKeepSocket = false;
 var notificationTargets = new Map();
 var formatPrefetchCache = new Map();
 var formatPrefetchInflight = new Map();
+// jobId -> tabId: runtime.sendMessage never reaches content scripts, tabs.sendMessage does.
+var jobTabs = new Map();
 
 var MAX_RECONNECT_DELAY = 30000;
 var NOTIFICATION_TARGET_TTL = 300000;
@@ -138,6 +140,7 @@ function fetchJobStatus(jobId) {
     method: "GET",
     cache: "no-store"
   }).then(function(res) {
+    if (res.status === 404) return { status: "error", message: "Island was restarted before this download finished" };
     if (!res.ok) return null;
     return res.json();
   }).catch(function() {
@@ -220,7 +223,11 @@ function queueActivityUpdate(jobId, updates) {
       }
       var now = new Date().toISOString();
       if (index !== -1) {
-        var updatedItem = Object.assign({}, items[index], updates, { updatedAt: now });
+        var existing = items[index];
+        if ((existing.state === "done" || existing.state === "error") && (updates.state === "queued" || updates.state === "progress")) {
+          updates = Object.assign({}, updates, { state: existing.state, progress: existing.progress });
+        }
+        var updatedItem = Object.assign({}, existing, updates, { updatedAt: now });
         items.splice(index, 1);
         items.unshift(updatedItem);
       } else {
@@ -321,7 +328,7 @@ function normalizePrefetchError(error) {
     message.includes("NetworkError") ||
     message.includes("fetch")
   ) {
-    return "Island desktop not reachable";
+    return "Island desktop app not reachable. Is it running?";
   }
   return message;
 }
@@ -439,6 +446,11 @@ function handleSocketMessage(event) {
 
   // Broadcast to extension immediately for snappy UI
   broadcastToExtension({ type: "WS_EVENT", payload: payload });
+  var tabId = jobTabs.get(jobId);
+  if (tabId !== undefined && globalThis.chrome.tabs && globalThis.chrome.tabs.sendMessage) {
+    globalThis.chrome.tabs.sendMessage(tabId, { type: "WS_EVENT", payload: payload }).catch(function() {});
+    if (payload.event === "done" || payload.event === "error") jobTabs.delete(jobId);
+  }
 
   if (payload.event === "done") {
     var name = filenameFromPath(payload.path);
@@ -526,6 +538,31 @@ function connectSocket() {
 if (globalThis.chrome && globalThis.chrome.runtime && globalThis.chrome.runtime.onMessage) {
   globalThis.chrome.runtime.onMessage.addListener(function(message, _sender, sendResponse) {
     if (!message) return false;
+
+    // Content scripts run with the page's origin (youtube.com); Island only
+    // accepts extension origins, so they call the API through here.
+    if (message.type === "QUEUE_DOWNLOAD") {
+      queueDownload(message.payload).then(function(data) {
+        if (_sender && _sender.tab && data && data.job_id) jobTabs.set(data.job_id, _sender.tab.id);
+        if (!socket || socket.readyState !== 1) { shouldKeepSocket = true; connectSocket(); }
+        sendResponse({ ok: true, data: data });
+      }).catch(function(error) {
+        sendResponse({ ok: false, error: error && error.message ? error.message : "Download failed" });
+      });
+      return true;
+    }
+
+    if (message.type === "JOB_STATUS") {
+      fetch(API_BASE + "/status/" + encodeURIComponent(message.jobId), { cache: "no-store" }).then(function(res) {
+        if (!res.ok) throw new Error("failed (" + res.status + ")");
+        return res.json();
+      }).then(function(data) {
+        sendResponse({ ok: true, data: data });
+      }).catch(function(error) {
+        sendResponse({ ok: false, error: error.message });
+      });
+      return true;
+    }
 
     if (message.type === "TRACK_JOB") {
       if (message.jobId) {
