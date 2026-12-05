@@ -161,6 +161,8 @@ jobs:
           files: dist/*
           generate_release_notes: true
           fail_on_unmatched_files: true
+          # v1.2.3-beta.1 -> pre-release, so /releases/latest (app update check, README) skips it
+          prerelease: ${{ contains(github.ref_name, '-') }}
 
   pack-extension:
     name: Package Ferry Extension
@@ -190,3 +192,5 @@ jobs:
         with:
           files: dist/ferry-extension.zip
           fail_on_unmatched_files: true
+          # v1.2.3-beta.1 -> pre-release, so /releases/latest (app update check, README) skips it
+          prerelease: ${{ contains(github.ref_name, '-') }}
