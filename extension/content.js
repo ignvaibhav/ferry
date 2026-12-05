@@ -186,8 +186,11 @@ function setProgress(panel, progress, speed, eta) {
       dlBtn.disabled = false;
     }
   } else {
-    box.style.display = "none";
-    if (dlBtn) dlBtn.disabled = false;
+    // Keep the job visible and the button locked, or users click again and queue duplicates.
+    box.style.display = "flex";
+    text.style.color = "";
+    text.textContent = [`Downloading… ${Math.round(value)}%`, speed, eta ? `ETA ${eta}` : ""].filter(Boolean).join(" · ");
+    if (dlBtn) dlBtn.disabled = true;
   }
 }
 
@@ -828,7 +831,11 @@ function startStatusPolling(panel, jobId) {
   statusPollTimer = setInterval(async () => {
     try {
       const s = await fetchJobStatus(jobId);
-      if (s.status === "in_progress") setProgress(panel, s.progress);
+      if (s.status === "queued") {
+        setStatus(panel, "Queued — starts after the current download", true, true);
+        const dlBtn = panel.querySelector('[data-ferry="download-btn"]');
+        if (dlBtn) dlBtn.disabled = true;
+      } else if (s.status === "in_progress") setProgress(panel, s.progress);
       else if (s.status === "done") { setProgress(panel, 100); stopStatusPolling(); }
       else if (s.status === "error") { setStatus(panel, s.message || "Failed", false, true); stopStatusPolling(); }
     } catch { stopStatusPolling(); }

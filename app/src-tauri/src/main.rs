@@ -301,23 +301,17 @@ async fn download_release_asset(
         .map_err(|e| format!("Failed to create update folder: {e}"))?;
 
     let archive_path = destination_dir.join(&asset_name);
-    let download_status = if cfg!(target_os = "windows") {
-        std::process::Command::new("curl")
-            .arg("-L")
-            .arg(&asset_url)
-            .arg("-o")
-            .arg(&archive_path)
-            .status()
-            .map_err(|e| format!("Failed to start update download: {e}"))?
-    } else {
-        std::process::Command::new("curl")
-            .arg("-L")
-            .arg(&asset_url)
-            .arg("-o")
-            .arg(&archive_path)
-            .status()
-            .map_err(|e| format!("Failed to start update download: {e}"))?
-    };
+    // -f: an HTTP error must fail instead of saving GitHub's error page as the installer
+    let mut curl = std::process::Command::new("curl");
+    curl.arg("-fL").arg(&asset_url).arg("-o").arg(&archive_path);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        curl.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let download_status = curl
+        .status()
+        .map_err(|e| format!("Failed to start update download: {e}"))?;
 
     if !download_status.success() {
         return Err("Release download failed".to_string());
